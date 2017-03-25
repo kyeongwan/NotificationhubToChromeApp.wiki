@@ -56,6 +56,8 @@
 6. 다음 코드를 추가합니다.
 
    ```javascript
+   var registerWindowCreated = false;
+
    function messageReceived(message) {
      
    }
@@ -110,6 +112,8 @@
 
    `window.onload` 함수는 Chrome앱이 최초에 로딩되었을 때 호출됩니다. 이 부분에서 GCM 서버에 등록을 하고, 그 후에 반환되는 등록 ID 를 이용하여 Azure 알람 허브에 등록합니다.
 
+   senderId 는 **Firebase 콘솔**에서 적어두었던 **발신자 ID**를, **hubName**에는 **Azure 포탈**에서 Notification Hub를 생성할 때 지정한 이름을, **connectionString**에는 미리 적어두었던 **연결 문자열**으로 초기화합니다.
+
 9. `chrome.gcm.register(array, callback())` 함수를  이용하여 GCM 서버에 등록해줍니다.
 
    ```javascript
@@ -125,4 +129,249 @@
    }
    ```
 
-   ​
+10. Azure Notification Hub 에 등록하기 위해서는 중간 과정이 필요합니다. //Todo STEP 2 대신에 `registerWithNH()` 함수를 호출하고, 다음과 같이 구현부를 작성해줍니다.
+
+   ```javascript
+   function registerWithNH() {
+     splitConnectionString();
+     generateSaSToken();
+     sendNHRegistrationRequest();
+   }
+   ```
+
+   첫번째로 Azure 포탈에서 적어두었던 **연결 문자열**을 자르는 과정이 필요합니다.
+
+   두번째로 토큰을 암호화하여 인증 문자열로 구성하는 과정이 필요합니다.
+
+   세번째로 **Notification Hub**로 전송하여 등록하는 과정이 필요합니다.
+
+11. 위 세 과정을 구현합니다. 다음 코드를 작성합니다.
+
+    ```javascript
+    function splitConnectionString()
+    {
+      var parts = connectionString.split(';');
+      if (parts.length != 3)
+        throw "Error parsing connection string";
+
+      parts.forEach(function(part) {
+        if (part.indexOf('Endpoint') == 0) {
+          endpoint = 'https' + part.substring(11);
+        } else if (part.indexOf('SharedAccessKeyName') == 0) {
+          sasKeyName = part.substring(20);
+        } else if (part.indexOf('SharedAccessKey') == 0) {
+          sasKeyValue = part.substring(16);
+        }
+      });
+
+      originalUri = endpoint + hubName;
+    }
+
+    function generateSaSToken()
+    {
+      targetUri = encodeURIComponent(originalUri.toLowerCase()).toLowerCase();
+      var expiresInMins = 10; // 10 minute expiration
+
+      // Set expiration in seconds
+      var expireOnDate = new Date();
+      expireOnDate.setMinutes(expireOnDate.getMinutes() + expiresInMins);
+      var expires = Date.UTC(expireOnDate.getUTCFullYear(), expireOnDate
+        .getUTCMonth(), expireOnDate.getUTCDate(), expireOnDate
+        .getUTCHours(), expireOnDate.getUTCMinutes(), expireOnDate
+        .getUTCSeconds()) / 1000;
+      var tosign = targetUri + '\n' + expires;
+
+      // using CryptoJS
+      var signature = CryptoJS.HmacSHA256(tosign, sasKeyValue);
+      var base64signature = signature.toString(CryptoJS.enc.Base64);
+      var base64UriEncoded = encodeURIComponent(base64signature);
+
+      // construct authorization string
+      sasToken = "SharedAccessSignature sr=" + targetUri + "&sig="
+      + base64UriEncoded + "&se=" + expires + "&skn=" + sasKeyName;
+    }
+
+    function sendNHRegistrationRequest()
+    {
+      var registrationPayload = 
+      "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+      "<entry xmlns=\"http://www.w3.org/2005/Atom\">" + 
+      "<content type=\"application/xml\">" + 
+      "<GcmRegistrationDescription xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns=\"http://schemas.microsoft.com/netservices/2010/10/servicebus/connect\">" +
+      "<GcmRegistrationId>{GCMRegistrationId}</GcmRegistrationId>" +
+      "</GcmRegistrationDescription>" +
+      "</content>" +
+      "</entry>";
+
+      registrationPayload = registrationPayload.replace("{GCMRegistrationId}", registrationId);
+
+      var url = originalUri + "/registrations/?api-version=2014-09";
+      var client = new XMLHttpRequest();
+
+      client.onload = function () {
+        if (client.readyState == 4) {
+          if (client.status == 200) {
+            console.log("Notification Hub Registration succesful!");
+            console.log(client.responseText);
+          } else {
+            console.log("Notification Hub Registration did not succeed!");
+            console.log("HTTP Status: " + client.status + " : " + client.statusText);
+            console.log("HTTP Response: " + "\n" + client.responseText);
+          }
+        }
+      };
+
+      client.onerror = function () {
+        console.log("ERROR - Notification Hub Registration did not succeed!");
+      }
+
+      client.open("POST", url, true);
+      client.setRequestHeader("Content-Type", "application/atom+xml;type=entry;charset=utf-8");
+      client.setRequestHeader("Authorization", sasToken);
+      client.setRequestHeader("x-ms-version", "2014-09");
+
+      try {
+        client.send(registrationPayload);
+      }
+      catch(err) {
+        console.log(err.message);
+      }
+    ```
+
+    **splitConnectionString** 및 **generateSaSToken**은 모든 REST API 호출에서 사용되어야 하는 SaS 토큰 만들기 프로세스의 JavaScript 구현을 나타내는 도우미입니다. 자세한 내용은 [일반적인 개념](http://msdn.microsoft.com/library/dn495627.aspx)을 참조하세요.
+
+    **registrationPayload** 는 등록 XML 페이로드를 정의합니다. 자세한 내용은 [등록 NH REST API 만들기](http://msdn.microsoft.com/library/azure/dn223265.aspx)를 참조하세요. 여기서는 GCM에서 받은 정보를 사용하여 등록 ID를 업데이트합니다.
+
+    **클라이언트**는 HTTP 게시 요청을 수행하는 데 사용하는 **XMLHttpRequest** 인스턴스입니다. 여기서는 `sasToken`를 사용하여 `Authorization` 헤더를 업데이트합니다. 이 호출이 정상적으로 완료되면 이 Chrome 앱 인스턴스가 Azure 알림 허브에 등록됩니다.
+
+12. 등록 과정이 끝났습니다. 이제 메시지 수신부를 작성할 차례입니다. 미리 만들어 두었던 `background.js`파일을 엽니다.
+
+13. `firstTimeRegistration()`을 구현합니다.
+
+    ```javascript
+    function firstTimeRegistration() {
+      chrome.storage.local.get("registered", function(result) {
+
+        registerWindowCreated = true;
+        chrome.app.window.create(
+          "chat.html",
+          {  width: 400,
+             height: 600,
+             frame: 'chrome'
+          },
+          function(appWin) {}
+        );
+      });
+    }
+    ```
+
+    위 함수는 앱이 설치되었거나 시작될 때 호출되는 함수입니다. `chrome.app.window.create(string url, CreateWindowOptions options, function callback)`을 추가합니다. 자세한 내용은 [Chrome API](https://developer.chrome.com/apps/app_window#method-create)에서 확인하세요. `chrome.storage.local.get()` 함수를 이용해 등록 절차가 완료된 이후에 실행합니다.
+
+14. `messageReceived()`를 구현합니다.
+
+    ```javascript
+    function getNotificationId() {
+      var id = Math.floor(Math.random() * 9007199254740992) + 1;
+      return id.toString();
+    }
+
+    function messageReceived(message) {
+      
+      // Pop up a notification to show the GCM message.
+      chrome.notifications.create(getNotificationId(), {
+        title: 'MSP Chat CodeLab',
+        iconUrl: 'gcm_128.png',
+        type: 'basic',
+        message: message.data['message']
+      }, function() {});
+    }
+    ```
+
+    메시지를 수신 받으면 notification을 띄워줍니다. 이 때 meesage에는 `message.data['message']` 를 넣어주었는데, data 부분은 서버와 규격을 정하기 나름이므로 임의로 수정하셔도 무관합니다. 이 예제에서는  message를 채팅 내용으로 가정합니다.
+
+15. 채팅 과정 중 내가 보낸 메시지도 알람이 오면 안되므로 `myId` 라는 변수를 추가하여 내가 보낸 메시지인지 확인하고, 그렇다면 `notification`을 띄우지 않도록 수정합니다.
+
+    ```javascript
+    var myId = "";
+
+    function messageReceived(message) {
+    ...
+     // Set up my sessionId to distinguish the message sender
+      if(myId == ""){
+        myId = message.data['id'];
+        return;
+      }
+
+      // We do not need to do noti when this message is from this client.
+      if(myId == message.data['id'])
+        return;
+    ...
+    }
+    ```
+
+
+
+### Chrome 앱 등록
+
+1. **Chrome**을 열어 **설정 > 도구더보기 > 확장프로그램** 으로 이동합니다. **개발자 모드**를 사용하도록 설정합니다.
+2. **압축 해제된 확장 프로그램 로드**를 클릭하고 위 과정에서 만들어 둔 폴더를 선택합니다.
+3. **새로고침**, **백그라운드 페이지**, **chat.html**을 통해 Chrome 앱을 실행시키거나 테스트 할 수 있습니다. 이 때 background에서 일어나는 작업은 **백그라운드 페이지**에서 확인해야 합니다.
+
+
+
+### 서버에 Push 추가
+
+1. 기 작성된 서버 프로젝트를 엽니다.
+
+2. `server.js`에 다음 내용을 추가합니다.
+
+   ```javascript
+   //Notificationhub setup
+   var azure = require('azure');
+   var hubName = '';
+   var connectionString = '';
+   var notificationHubService = azure.createNotificationHubService(hubName,connectionString);
+   ```
+
+   **hubName**과 **connectionString**은 각각 **허브 이름**과 **연결 문자열**로 초기화시켜줍니다.
+
+3. socket 부분을 다음과 같이 수정합니다.
+
+   ```javascript
+   var io = require('socket.io').listen(server);
+   io.sockets.on('connection',function(socket){
+       socket.emit('toclient',{msg:'Welcome!'});
+       notificationHubService.gcm.send(null, {data:{id:socket.id, message:'Welcome'}},function(error){
+           if(!error){
+               console.log('send');
+           }
+       });
+
+       socket.on('fromclient',function(data){
+           socket.broadcast.emit('toclient',data); 
+           socket.emit('toclient',data);
+           console.log('Message from client :'+data.msg);
+          
+           if(!data.msg==""){
+               notificationHubService.gcm.send(null, {data:{id:socket.id, message:data.msg}}, function(error){
+                   if(!error){
+                       //notification sent
+                           console.log('send');
+                   }
+               });
+           }
+       })
+   });
+
+   ```
+
+4. 서버를 실행시키기 위해서는 `azure` 모듈이 필요합니다. `npm install azure` 명령어를 입력하여 모듈을 설치합니다.
+
+5. `node server.js` 명령어로 기존처럼 서버를 실행시킬 수 있습니다.
+
+
+
+### 배포
+
+	1. 수정된 서버 프로젝트를 Github에 Push하고 **Azure App**으로 배포합니다.
+	2. 프로젝트가 완성되었습니다.
