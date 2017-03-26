@@ -65,7 +65,7 @@
 {
   "name": "NotificationhubToChromeApp",
   "description": "Node.js Chatting Chrom App with Azure Notification Hub.",
-  "manifest_version": 1,
+  "manifest_version": 2,
   "version": "0.1",
   "app": {
     "background": {
